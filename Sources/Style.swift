@@ -3,6 +3,10 @@ import simd
 
 enum Animal: String, Codable, CaseIterable, Identifiable {
     case cat, fox, bunny, bear, dog, picture
+    #if EMU
+    case emu
+    #endif
+    static let editable = allCases.filter { animal in !Style.extras.contains { $0.animal == animal } }
     var id: String { rawValue }
     var label: String { L("animal.\(rawValue)") }
     var word: String {
@@ -13,6 +17,9 @@ enum Animal: String, Codable, CaseIterable, Identifiable {
         case .bear: return "ROAR!"
         case .dog: return "WOOF!"
         case .picture: return "HEY!"
+        #if EMU
+        case .emu: return CharacterPack.active.manifest.cheer["en"]!
+        #endif
         }
     }
 }
@@ -59,7 +66,67 @@ struct Style: Codable, Identifiable, Equatable {
     var hero: Power? = nil          // optional, so styles saved before heroes existed still open
     var power: Power { get { hero ?? .none } set { hero = newValue == .none ? nil : newValue } }
 
-    static let builtins: [Style] = [
+    #if EMU
+    var expression: EmuExpression?
+    // Copies get new style IDs. Keep the model ID separately so they still render
+    // the same character. Original Emu styles and their copies omit this field.
+    private(set) var sekaiID: Int?
+    private static let cheer = "Yay!"
+    static let emu: Style = {
+        let c = SekaiCharacter.named(CharacterPack.featured)
+        return Style(id: "emu", name: c.english, animal: .emu, fur: c.fur ?? c.color, fur2: c.fur2 ?? c.color,
+                     outline: "FFF8F5", outlineWidth: 1.45, accent: c.accent ?? c.color, word: Animal.emu.word)
+    }()
+    static let extras = [emu]
+    static func sekai(_ character: SekaiCharacter) -> Style {
+        if character.id == emu.characterID { return emu }
+        var style = emu
+        style.sekaiID = character.id
+        style.id = style.characterSlot
+        style.name = character.english
+        style.fur = character.fur ?? character.color   // Menu background
+        if let tint = character.fur2 { style.fur2 = tint }
+        style.accent = character.accent ?? character.color
+        style.word = cheer
+        return style
+    }
+    var characterSlot: String { isFeatured ? Self.emu.id : "sekai-\(characterID)" }
+    #else
+    static let extras: [Style] = []
+    #endif
+
+    var characterID: Int {
+        #if EMU
+        return isEmu ? (sekaiID ?? CharacterPack.featured) : 0
+        #else
+        return 0
+        #endif
+    }
+    var isFeatured: Bool {
+        #if EMU
+        return isEmu && characterID == CharacterPack.featured
+        #else
+        return false
+        #endif
+    }
+    var isEmu: Bool {
+        #if EMU
+        return animal == .emu
+        #else
+        return false
+        #endif
+    }
+    func moveLabel(_ a: Act) -> String {
+        guard isEmu else { return a.label }
+        if a == .meow && !isFeatured { return L("sekai.cheer") }
+        switch a {
+        case .leftPaw, .rightPaw, .bothPaws, .purr, .roll, .fall, .meow: return L("emu." + a.rawValue)
+        default: return a.label
+        }
+    }
+
+    static let builtins = standard + extras
+    static let standard: [Style] = [
         Style(id: "midnight"),
         Style(id: "marmalade", name: "Marmalade", pattern: .tabby, fur: "F08C2E", fur2: "B9531A", eye: "FFFFFF", pupil: "1A1210", pupilSize: 0.84, inner: "F6B07A", nose: false),
         Style(id: "tuxedo", name: "Tuxedo", pattern: .tuxedo, fur: "17181C", fur2: "FBFAF6", eye: "8CCB5E", pupil: "0B0B0B", pupilSize: 0.7, outline: "D9DCE3", inner: "E9A7A7", nose: true, accessory: .bow),
@@ -81,10 +148,30 @@ struct Style: Codable, Identifiable, Equatable {
         Style(id: "novahound", name: "Novahound", animal: .dog, pattern: .suit, fur: "FFF4E2", fur2: "0F8B8D", eye: "FFFFFF", pupil: "1B110B", pupilSize: 0.78, outline: "CDB79C", inner: "A86A3D", nose: true, accent: "FFC933", accessory: .cape, accessoryColor: "F0569A", word: "TA-DA!", hero: .stars),
     ]
     /// What people read. A style is saved with its English words, and words somebody typed are never translated.
-    var title: String { let b = Style.builtins.first { $0.id == id }; return b?.name == name ? L("style.\(id)") : name }
-    var says: String { Style.words[word].map { L("word.\($0)") } ?? word }
+    var title: String {
+        #if EMU
+        if isEmu && !isFeatured && isBuiltin {
+            let character = SekaiCharacter.named(characterID)
+            return name == character.english ? character.name : name
+        }
+        #endif
+        let b = Style.builtins.first { $0.id == id }
+        return b?.name == name ? L("style.\(id)") : name
+    }
+    var says: String {
+        #if EMU
+        if isFeatured && (word == animal.word || word == CharacterPack.active.manifest.cheer["ja"]) { return L("emu.meow") }
+        if isEmu && !isFeatured && word == Self.cheer { return L("sekai.cheer") }
+        #endif
+        return Style.words[word].map { L("word.\($0)") } ?? word
+    }
     private static let words = ["MEOW!": "meow", "YIP!": "yip", "SQUEAK!": "squeak", "ROAR!": "roar", "WOOF!": "woof", "HEY!": "hey", "RIBBIT!": "ribbit", "ZAP!": "zap", "FWOOSH!": "fwoosh", "BRRR!": "brrr", "BOOM!": "boom", "POOF!": "poof", "TA-DA!": "tada"]
-    var isBuiltin: Bool { Style.builtins.contains { $0.id == id } }
+    var isBuiltin: Bool {
+        #if EMU
+        if isEmu { return id == characterSlot }
+        #endif
+        return Style.builtins.contains { $0.id == id }
+    }
 
     static func random() -> Style {
         func hex(_ h: CGFloat, _ s: CGFloat, _ b: CGFloat) -> String { NSColor(hue: h.truncatingRemainder(dividingBy: 1), saturation: s, brightness: b, alpha: 1).hex }

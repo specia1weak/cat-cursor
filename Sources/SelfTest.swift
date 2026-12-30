@@ -5,6 +5,128 @@ import simd
 
 /// Tests that use a scripted mouse, so the real pointer is never moved.
 enum SelfTest {
+    #if EMU
+    /// Exercise only the isolated settings suite used by the logic test.
+    private static func characterSwitching(_ q: Model, _ check: (String, Bool) -> Void) {
+        let roster = SekaiCharacter.all
+        let before = q.all.filter { $0.isEmu && $0.isBuiltin }
+        let original = q.selected, copies = q.custom, take = q.emuVoice, voice = q.voiceEnabled, effects = q.sounds
+        defer {
+            for style in before { q.selected = style.id; q.edit { $0 = style } }
+            q.selected = original; q.emuVoice = take; q.voiceEnabled = voice; q.sounds = effects
+        }
+        check("31 distinct pack slots share no IDs with animals", roster.count == 31 &&
+              Set(roster.map(\.id)).count == 31 && before.count == 31 &&
+              Set(q.all.map(\.id)).count == q.all.count)
+        var legacy = Style.emu
+        legacy.id = "old-copy"; legacy.name = "My Emu"; legacy.expression = .wink; legacy.word = CharacterPack.active.manifest.cheer["ja"]!
+        do {
+            let data = try JSONEncoder().encode(legacy)
+            let saved = try JSONDecoder().decode(Style.self, from: data)
+            check("legacy copies without a model ID stay Emu", !String(decoding: data, as: UTF8.self).contains("sekaiID") &&
+                  saved == legacy && saved.isFeatured && !saved.isBuiltin && saved.says == L("emu.meow"))
+        } catch { check("legacy Emu copy: \(error)", false) }
+        q.selected = "emu"; q.emuVoice = .fixed(VoiceBook.featured[1]); q.voiceEnabled = true; q.sounds = true
+        for c in roster {
+            q.selectCharacter(c)
+            q.resetEmuStyle()
+            let style = q.current
+            let identity = style == c.style && style.isBuiltin && style.isEmu && style.characterID == c.id
+            let valid: Bool
+            if c.id == 114 {
+                valid = style == Style.emu && style.isFeatured && style.says == L("emu.meow") &&
+                    q.activeVoice == .fixed(VoiceBook.featured[1]) && q.canPlay(.meow) && q.soundName(.meow) == VoiceBook.featured[1].file
+            } else {
+                q.chooseVoice(.random, for: c.id)
+                q.voiceEnabled = true
+                let takes = VoiceBook.solos(c.id)
+                let names = Set(takes.map(\.file))
+                let routed = q.canPlay(.meow) && names.count == 4 && takes.allSatisfy { $0.number == c.id } &&
+                    (0..<16).allSatisfy { _ in names.contains(q.soundName(.meow) ?? "") }
+                for voice in takes {
+                    q.chooseVoice(.fixed(voice), for: c.id)
+                    let reloaded = Model()
+                    check("saved recording \(voice.file)", reloaded.activeVoice == .fixed(voice) && reloaded.soundName(.meow) == voice.file)
+                }
+                q.chooseVoice(.random, for: c.id)
+                q.voiceEnabled = false
+                valid = routed && !style.isFeatured && style.accent == c.color && style.title == c.name &&
+                    style.says == L("sekai.cheer") && style.moveLabel(.meow) == L("sekai.cheer") &&
+                    q.activeVoice == .random && !q.canPlay(.meow) && !Model().voiceEnabled &&
+                    q.canPlay(.leftPaw) && q.soundName(.leftPaw) == "tap"
+            }
+            check("pack identity and sound routing \(c.id)", identity && valid)
+            q.edit { $0.expression = .stars; $0.name = "Test-\(c.id)"; $0.word = "Hi-\(c.id)"; $0.outlineWidth = 2 }
+            q.selectCharacter(c)
+            check("pack edits stay in slot \(c.id)", q.current.id == style.id && q.current.title == "Test-\(c.id)" &&
+                  q.current.says == "Hi-\(c.id)" && q.current.expression == .stars && q.gallery.first == q.current && q.custom == copies)
+        }
+        let reopened = Model()
+        check("every edited character and the last selection survive restart", reopened.current == q.current && reopened.all == q.all)
+        let cursor = Follower()
+        cursor.jump(to: .zero)
+        func tick(_ sample: MouseSample = MouseSample()) {
+            cursor.characterID = q.current.characterID
+            cursor.emuVoice = q.activeVoice
+            cursor.step(1/60, sample)
+        }
+        q.selectCharacter(.named(115))
+        tick(MouseSample(left: true, leftClicks: 1)); tick()
+        q.selectCharacter(.named(116))
+        tick(MouseSample(left: true, leftClicks: 1))
+        check("two characters with identical timing cannot share a double-click", cursor.cue == .leftPaw && cursor.anim.emuVoice == nil)
+        tick(); tick(MouseSample(left: true, leftClicks: 1))
+        check("a silent double-click still animates", cursor.cue == .meow && cursor.anim.act == .meow && cursor.anim.emuVoice?.number == 116 &&
+              q.soundName(.meow, animator: cursor.anim) == cursor.anim.emuVoice?.file && !q.canPlay(.meow))
+        q.selectCharacter(.named(115)); tick()
+        check("a silent cheer stops on character change", cursor.cue == nil && cursor.anim.act != .meow && cursor.anim.emuVoice == nil)
+        q.selectCharacter(.named(114)); tick(MouseSample(leftClicks: 2))
+        check("Emu still uses the chosen recording", cursor.anim.act == .meow && cursor.anim.emuVoice == VoiceBook.featured[1])
+        let first = SekaiCharacter.named(101)
+        q.selectCharacter(first); tick()
+        check("leaving Emu clears the current cheer", cursor.cue == nil && cursor.anim.act != .meow && cursor.anim.emuVoice == nil)
+        let main = q.current
+        q.duplicate()
+        let copy = q.current
+        q.resetEmuStyle(); q.save()
+        var restored = first.style
+        restored.id = copy.id; restored.name = copy.name
+        check("duplicate keeps its character through reset and restart", !copy.isBuiltin && copy.characterID == 101 &&
+              q.current == restored && Model().current == restored && q.gallery.first == main && !q.voiceEnabled && VoiceBook.solos(101).map(\.file).contains(q.soundName(.meow) ?? ""))
+        q.remove(restored); q.save()
+        check("deleting a duplicate returns to that character", q.current == main && q.custom == copies)
+        q.resetEmuStyle()
+        check("reset affects one character only", Model().current == first.style && q.all.filter { $0.isEmu && $0.name.hasPrefix("Test-") }.count == roster.count - 1)
+        q.selectCharacter(.named(115))
+        let soloTake = VoiceBook.solos(115)[0]
+        q.chooseVoice(.fixed(soloTake), for:115)
+        q.chooseVoice(.duet(114, "2"), for:115)
+        let pair = Model()
+        check("duet and prior solo are independent after relaunch", pair.soloMode(115) == .fixed(soloTake) &&
+              pair.activeVoice == .duet(114, "2") && !pair.voiceEnabled && pair.soundName(.meow) == "voice-sekai-115-114-2")
+        tick(MouseSample(leftClicks:2))
+        check("one double click starts the matching conversation", cursor.cue == .meow && cursor.anim.emuVoice?.partner == 114 &&
+              cursor.anim.emuVoice?.number == 115 && cursor.anim.duration == cursor.anim.emuVoice?.duration &&
+              q.soundName(.meow, animator:cursor.anim) == "voice-sekai-115-114-2")
+        q.selectCharacter(.named(116)); tick()
+        check("switching away cancels a duet and restores the next mode", cursor.anim.act != .meow &&
+              cursor.anim.emuVoice == nil && q.activeVoice == .random && !q.voiceEnabled)
+        q.selectCharacter(.named(115))
+        q.chooseVoice(q.soloMode(115), for:115)
+        check("returning to solo restores the actual previous take", Model().activeVoice == .fixed(soloTake))
+        check("switching modes keeps the last dialogue", Model().lastDuet(115) == .duet(114, "2") &&
+              EmuVoiceMode(saved:"duet-106-1b", for:101) == .duet(106,"1b"))
+        for c in roster where c.id != 114 {
+            q.selectCharacter(c); q.chooseVoice(.random,for:c.id); q.voiceEnabled = true
+        }
+        q.selectCharacter(.named(114))
+        check("Emu keeps her recording and edited style", q.voiceEnabled && q.activeVoice == .fixed(VoiceBook.featured[1]) &&
+              q.current.title == "Test-114" && q.current.expression == .stars && q.current.says == "Hi-114")
+        q.selected = "puppy"
+        check("animals leave pack mode", !q.current.isFeatured && q.current.characterID == 0 && q.activeVoice == nil && q.soundName(.meow) == "voice-dog")
+    }
+    #endif
+
     /// Runs the follower without any window and checks each reaction.
     static func logic() -> Bool {
         var ok = true
@@ -82,6 +204,85 @@ enum SelfTest {
         if ProcessInfo.processInfo.environment["CATCURSOR_DIR"] != nil {
             let q = Model(), was = (q.sounds, q.soundVolume); q.sounds = false; q.soundVolume = 0.3
             check("sound settings are remembered", { let r = Model(); return !r.sounds && r.soundVolume == 0.3 }()); (q.sounds, q.soundVolume) = was
+            #if EMU
+            q.selected = "emu"
+            let previousVoice = q.voiceEnabled
+            let previousTake = q.emuVoice
+            for take in VoiceBook.featured {
+                q.emuVoice = .fixed(take)
+                let restored = Model()
+                check("Emu clip saved and routed: \(take.key)", restored.activeVoice == .fixed(take) && restored.soundName(.meow) == take.file && restored.soundName(.leftPaw) == "tap")
+            }
+            q.emuVoice = .random
+            let randomModel = Model()
+            check("random mode survives relaunch", randomModel.activeVoice == .random)
+            let cursor = Follower(); cursor.characterID = 114
+            cursor.jump(to: .zero)
+            var counts = [VoiceLine:Int](), synced = true, singleCue = true
+            func frame(_ sample: MouseSample) {
+                cursor.emuVoice = randomModel.activeVoice
+                cursor.step(1/60, sample)
+            }
+            for trial in 0..<512 {
+                if trial.isMultiple(of: 2) {
+                    frame(MouseSample(left:true, leftClicks:1))
+                    singleCue = singleCue && cursor.cue == .leftPaw
+                    frame(MouseSample())
+                    frame(MouseSample(left:true, leftClicks:1))
+                } else {
+                    frame(MouseSample(leftClicks:2))
+                }
+                guard cursor.cue == .meow, let clip = cursor.anim.emuVoice else {
+                    singleCue = false; break
+                }
+                counts[clip,default:0] += 1
+                let file = randomModel.soundName(.meow, animator: cursor.anim)
+                synced = synced && file == clip.file && cursor.anim.duration == clip.duration
+                for _ in 0..<(trial.isMultiple(of: 3) ? 1 : 60) {
+                    frame(MouseSample())
+                    singleCue = singleCue && cursor.cue == nil
+                    synced = synced && cursor.anim.emuVoice == clip && cursor.anim.act == .meow
+                }
+            }
+            let summary = VoiceBook.featured.map { "\($0.key)=\(counts[$0,default:0])" }.joined(separator:" ")
+            check("random double-clicks cover the four recordings", VoiceBook.featured.allSatisfy { counts[$0,default:0] > 0 } && counts.values.reduce(0,+) == 512, summary)
+            check("one cheer per double-click including rapid clicks", singleCue)
+            check("sound and animation keep the same take", synced && Model().activeVoice == .random)
+            randomModel.voiceEnabled = false
+            let preview = Stage()
+            preview.preview(.meow, model:randomModel)
+            check("muted random preview still chooses a timed animation", !randomModel.canPlay(.meow) && preview.anim.emuVoice != nil && preview.anim.duration == preview.anim.emuVoice?.duration)
+            q.emuVoice = previousTake
+            q.sounds = false; q.voiceEnabled = true
+            check("Emu speaks without click effects", q.canPlay(.meow) && !q.canPlay(.leftPaw) && Model().voiceEnabled)
+            q.sounds = true; q.voiceEnabled = false
+            check("Emu voice mutes independently", !Model().canPlay(.meow) && q.canPlay(.leftPaw))
+            q.selected = "puppy"
+            check("dog voice still uses the effects setting", q.canPlay(.meow) && q.voiceEnabled && q.soundName(.meow) == "voice-dog")
+            q.selected = "emu"; q.voiceEnabled = previousVoice; q.sounds = was.0
+            let mainStyle = q.current, priorCopies = q.custom, priorSize = q.size
+            q.resetEmuStyle()
+            q.edit { $0.expression = .stars }
+            q.edit { $0.outlineWidth = 2.75; $0.accent = "FEBBCC"; $0.word = "Hello"; $0.name = "Test" }
+            let edited = q.current
+            check("Emu edits stay in the same slot", q.selected == "emu" && edited.expression == .stars && edited.name == "Test" && q.custom == priorCopies)
+            check("gallery and menu show only one main Emu", q.gallery.first == edited && q.gallery.filter { $0.id == "emu" }.count == 1 && q.all.first { $0.id == "emu" } == edited)
+            q.selected = "puppy"; q.selected = "emu"
+            check("Emu survives re-selection and restart", q.current == edited && Model().current == edited)
+            q.duplicate()
+            let copy = q.current
+            check("only explicit duplication creates a new Emu", q.custom.count == priorCopies.count + 1 && copy.id != "emu" && copy.expression == edited.expression && copy.word == edited.word)
+            q.edit { $0.expression = .wink }
+            check("editing a copy does not edit the main Emu", q.current.id == copy.id && q.current.expression == .wink && q.gallery.first == edited)
+            q.resetEmuStyle()
+            let resetCopy = q.current
+            check("copy reset keeps its name and identity", resetCopy.id == copy.id && resetCopy.name == copy.name && resetCopy.expression == nil && resetCopy.outlineWidth == Style.emu.outlineWidth && q.gallery.first == edited)
+            q.selected = "emu"; q.resetEmuStyle()
+            check("reset restores only the main Emu", q.current == Style.emu && Model().current == Style.emu && q.custom == priorCopies + [resetCopy] && q.emuVoice == previousTake && q.voiceEnabled == previousVoice && q.size == priorSize)
+            q.remove(resetCopy)
+            q.edit { $0 = mainStyle }
+            characterSwitching(q) { check($0, $1) }
+            #endif
             let a = Model(); a.selected = "marmalade"; a.edit { $0.fur = "3366FF" }; a.edit { $0.name = "Blue" }
             check("editing a built-in makes one copy", a.custom.count == 1 && a.current.name == "Blue" && Style.builtins[1].fur == "F08C2E")
             a.save(); let b = Model(); check("custom style survives a restart", b.custom == a.custom && b.current == a.current)
@@ -92,6 +293,15 @@ enum SelfTest {
             for l in Lang.all where l.file == nil && l.id != "en" { let gone = en.texts.keys.filter { Language.base($0) == $0 && l.texts[$0] == nil }; check("\(l.name) is complete", gone.isEmpty, gone.joined(separator: " ")) }
             var missing: [String] = []; func need(_ k: String) { if en.texts[k] == nil { missing.append(k) } }
             Act.allCases.forEach { need("move.\($0.rawValue)") }; Plaything.allCases.forEach { need("toy.\($0.rawValue)") }; Animal.allCases.forEach { need("animal.\($0.rawValue)") }; Pattern.allCases.forEach { need("pattern.\($0)") }; Accessory.allCases.forEach { need("wear.\($0.rawValue)") }; Power.allCases.forEach { need("power.\($0.rawValue)") }; Style.builtins.forEach { need("style.\($0.id)") }
+            #if EMU
+            need("sekai.cheer")
+            let sekai = SekaiCharacter.named(101).style
+            for id in ["en", "zh-Hans", "ja", "fr", "es"] {
+                Lang.use(id)
+                check("localized names and cheer in \(id)", sekai.title == SekaiCharacter.named(101).name &&
+                      sekai.says == L("sekai.cheer") && sekai.says != Style.emu.says && (id != "en" || sekai.word == sekai.says))
+            }
+            #endif
             check("every move and style has a text", missing.isEmpty, missing.joined(separator: " "))
             Lang.use("en"); check("English stays as it was", Style.builtins.allSatisfy { $0.title == $0.name && $0.says == $0.word } && Animal.cat.label == "Cat" && L("menu.off") == "Turn Off" && L("cursor.login") == "Open when I log in")
             func finds(_ w: [String]) -> String? { Lang.match(w)?.id }

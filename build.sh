@@ -2,33 +2,50 @@
 # Builds "Cat Cursor.app", zips it for download, and installs it in ~/Applications (skip with --no-install).
 set -euo pipefail
 cd "$(dirname "$0")"
-APP="build/Cat Cursor.app"
-rm -rf build
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/Cat.iconset
+# --emu is an opt-in local build. Never install it over the regular app or
+# include private resources in a regular Cat Cursor release.
+NAME="Cat Cursor"
+IDENTIFIER="local.catcursor"
+EXE="CatCursor"
+OUT=build
+flags=()
+if [[ "${1:-}" == "--emu" ]]; then
+  NAME="Emu Cursor"
+  IDENTIFIER="local.emucursor"
+  EXE="EmuCursor"
+  OUT="build-emu"
+  flags=(-D EMU)
+elif [[ -n "${1:-}" && "${1:-}" != --no-install ]]; then
+  echo "Usage: ./build.sh [--emu | --no-install]" >&2
+  exit 2
+fi
+APP="$OUT/$NAME.app"
+rm -rf "$OUT"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$OUT/Cat.iconset"
 # One app for Apple Silicon and Intel, macOS 14 and later.
 pids=()
 for arch in arm64 x86_64; do
-  swiftc -O -wmo -target $arch-apple-macos14.0 -o build/CatCursor-$arch Sources/*.swift & pids+=($!)
+  swiftc "${flags[@]}" -O -wmo -target $arch-apple-macos14.0 -o "$OUT/$EXE-$arch" Sources/*.swift & pids+=($!)
 done
 for p in $pids; do wait $p; done
-lipo -create build/CatCursor-arm64 build/CatCursor-x86_64 -output "$APP/Contents/MacOS/CatCursor"
-
+lipo -create "$OUT/$EXE-arm64" "$OUT/$EXE-x86_64" -output "$APP/Contents/MacOS/$EXE"
+pids=()
 for s in 16 32 128 256 512; do
-  "$APP/Contents/MacOS/CatCursor" --icon $s build/Cat.iconset/icon_${s}x${s}.png &
-  "$APP/Contents/MacOS/CatCursor" --icon $((s*2)) build/Cat.iconset/icon_${s}x${s}@2x.png &
+  "$APP/Contents/MacOS/$EXE" --icon $s "$OUT"/Cat.iconset/icon_${s}x${s}.png & pids+=($!)
+  "$APP/Contents/MacOS/$EXE" --icon $((s*2)) "$OUT"/Cat.iconset/icon_${s}x${s}@2x.png & pids+=($!)
 done
-wait
-iconutil -c icns -o "$APP/Contents/Resources/Cat.icns" build/Cat.iconset
+for p in $pids; do wait $p; done
+iconutil -c icns -o "$APP/Contents/Resources/Cat.icns" "$OUT"/Cat.iconset
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Cat Cursor</string>
-    <key>CFBundleDisplayName</key><string>Cat Cursor</string>
-    <key>CFBundleIdentifier</key><string>local.catcursor</string>
-    <key>CFBundleExecutable</key><string>CatCursor</string>
+    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundleDisplayName</key><string>$NAME</string>
+    <key>CFBundleIdentifier</key><string>$IDENTIFIER</string>
+    <key>CFBundleExecutable</key><string>$EXE</string>
     <key>CFBundleIconFile</key><string>Cat</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.4</string>
@@ -41,8 +58,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-cp -R Sounds Languages "$APP/Contents/Resources/"; rm -f "$APP"/Contents/Resources/Languages/*.{py,md}(N)
-codesign --force --deep --sign - -r='designated => identifier "local.catcursor"' "$APP"
+# Copy only the upstream effects and UI translations. A stray file in a
+# developer's Sounds directory must never become a bundled character voice.
+resources="$APP/Contents/Resources"
+mkdir -p "$resources/Sounds" "$resources/Languages"
+cp Sounds/{fall,purr,roll,tap,tap2,voice-bear,voice-bunny,voice-cat,voice-dog,voice-fox,voice-picture}.wav "$resources/Sounds/"
+cp Languages/*.json "$resources/Languages/"
+codesign --force --deep --sign - -r="designated => identifier \"$IDENTIFIER\"" "$APP"
+if [[ "$EXE" == EmuCursor ]]; then
+  echo "Built locally: $APP"
+  exit 0
+fi
 ditto -c -k --keepParent "$APP" build/Cat-Cursor.zip
 [[ "${1:-}" == "--no-install" ]] && { echo "Built: build/Cat-Cursor.zip"; exit 0; }
 mkdir -p ~/Applications

@@ -96,7 +96,16 @@ final class Animator {
     var toys = Plaything.yarn        // what it may play with
     private(set) var toy = Plaything.yarn, toyTime: Float = 0, toyShow: Float = 0      // the toy in use; it pops in, and shrinks away when play stops
 
-    var finished: Bool { act.duration.map { t >= $0 } ?? false }
+    #if EMU
+    var emuVoice: VoiceLine?
+    #endif
+    var duration: Float? {
+        #if EMU
+        if act == .meow, let emuVoice { return emuVoice.duration }
+        #endif
+        return act.duration
+    }
+    var finished: Bool { duration.map { t >= $0 } ?? false }
 
     func play(_ a: Act, restart: Bool = false) {
         guard a != act || restart else { return }
@@ -120,7 +129,7 @@ final class Animator {
     func step(_ dt: Float) {
         time += dt
         wind += ((act == .run ? 1 : act == .walk || act == .drag ? 0.45 : act == .fall ? 0.7 : 0) - wind) * (1 - exp(-7 * dt))
-        let d = act.duration
+        let d = duration
         // While the button is held, freeze the tap at the moment of contact.
         if held, act == .leftPaw || act == .rightPaw || act == .bothPaws, t > 0.16 { t = 0.16 } else { t += dt }
         if let d, t > d { t = d }

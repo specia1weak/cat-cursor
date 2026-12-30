@@ -25,6 +25,28 @@ final class Follower {
     private var trail: CGPoint?           // dragged behind the pointer like a leash, so the cat faces where it is going
     private var velocity = 0.0
     private var wanted: Float = -2.3
+    #if EMU
+    // Two different characters may share the same silent cheer timing. A click
+    // or a playing line still belongs to the character that received it.
+    var characterID = 0 {
+        didSet {
+            guard oldValue != characterID else { return }
+            tapAt = nil
+            anim.emuVoice = nil
+            if anim.act == .meow { anim.play(.idle) }
+        }
+    }
+    var emuVoice: EmuVoiceMode? {
+        didSet {
+            if oldValue != emuVoice { tapAt = nil }
+            if emuVoice == nil { anim.emuVoice = nil }
+        }
+    }
+    private var isEmu: Bool { emuVoice != nil }
+    private var tapAt: (p: CGPoint, t: Double)?
+    #else
+    private let isEmu = false
+    #endif
     private var downAt: CGPoint?, dragging = false, scrollIdle: Double = 9
     private var reversals: [(at: Double, speed: Double)] = [], dirX: CGFloat = 0, runX: CGFloat = 0, runStart: Double = 0
     private var clock: Double = 0, cooldown: Double = 0, nextStretch = 14.0
@@ -68,11 +90,19 @@ final class Follower {
         if leash > reachLeash {
             trail = CGPoint(x: m.p.x - pull.x / leash * reachLeash, y: m.p.y - pull.y / leash * reachLeash)
             wanted = atan2(Float(pull.y) / 0.62, Float(pull.x))
+            #if EMU
+            // Bias lateral travel toward a three-quarter view. Preserve vertical travel.
+            if isEmu { wanted = wrapAngle(wanted - 0.42 * cos(wanted)) }
+            #endif
         }
         else if idle > 0.35, !m.left, act != .fall, act != .purr {
             // Settle facing the viewer, so the body never hides what the pointer is on for long.
             wanted = cos(wanted) <= 0 ? -2.35 : -0.8
+            #if EMU
+            if isEmu { wanted = cos(wanted) <= 0 ? -1.9 : -1.24 }
+            #endif
         }
+        if isEmu && act == .meow && !anim.finished { wanted = -.pi / 2 }
         let locked = (act == .fall || act == .purr) && !anim.finished
         if !locked {
             var turn = wrapAngle(wanted - anim.heading)
@@ -101,23 +131,38 @@ final class Follower {
         anim.held = m.left || m.right || m.other
         if m.leftClicks > 0 { downAt = m.p }
         if !m.left { downAt = nil; dragging = false } else if let d = downAt, hypot(m.p.x - d.x, m.p.y - d.y) > 6 { dragging = true }
+        #if EMU
+        if dragging || m.rightClicks > 0 || m.otherClicks > 0 || m.scroll != 0 || m.typed { tapAt = nil }
+        #endif
         scrollIdle = m.scroll != 0 ? 0 : scrollIdle + dt
         let moving = unit > 26 || err > 9 * k
         if let s = shake {
             if s == .fall { anim.heading = cos(anim.heading) <= 0 ? -2.75 : -0.4; wanted = anim.heading }
             anim.play(s, restart: true); cue = s
         }
-        else if m.leftClicks > 0 { anim.play(.leftPaw, restart: true); cue = .leftPaw }
+        else if m.leftClicks > 0 {
+            var action = Act.leftPaw
+            #if EMU
+            if isEmu {
+                if let lastTap = tapAt, clock - lastTap.t <= NSEvent.doubleClickInterval,
+                   hypot(lastTap.p.x - m.p.x, lastTap.p.y - m.p.y) <= 5 { action = .meow }
+                if m.leftClicks > 1 { action = .meow }
+                if action == .meow { anim.emuVoice = emuVoice?.pick(for: characterID) }
+                tapAt = action == .meow ? nil : (m.p,clock)
+            } else { tapAt = nil }
+            #endif
+            anim.play(action, restart: true); cue = action
+        }
         else if m.rightClicks > 0 { anim.play(.rightPaw, restart: true); cue = .rightPaw }
         else if m.otherClicks > 0 { anim.play(.bothPaws, restart: true); cue = .bothPaws }
         else if dragging { anim.play(.drag) }
-        else if let v = m.volume {
+        else if !isEmu, let v = m.volume {
             anim.loudness = v
             let again = act == .meow
             anim.play(.meow, restart: true); cue = .meow
             if again { anim.step(0.13) }          // already talking: skip the pop-in
         }
-        else if act.duration != nil, !anim.finished, !(moving && (act == .stretch || act == .wake) && dist > 70 * k) { }
+        else if anim.duration != nil, !anim.finished, !(moving && (act == .stretch || act == .wake) && dist > 70 * k) { }
         else if scrollIdle < 0.32, abs(m.scroll) > 0 || act == .roll { if act != .roll { cue = .roll }; anim.play(.roll) }
         else if moving {
             if act == .sleep, anim.t > 3, dist < 90 * k { anim.play(.wake) }
@@ -137,5 +182,10 @@ final class Follower {
         if m.scroll != 0 { anim.rollSpeed = max(4, min(16, Float(abs(m.scroll)) * 1.1 + 4)) * (m.scroll > 0 ? -1 : 1) }
         anim.step(Float(dt))
     }
-    func jump(to p: CGPoint) { pos = p; last = p }
+    func jump(to p: CGPoint) {
+        pos = p; last = p
+        #if EMU
+        tapAt = nil
+        #endif
+    }
 }

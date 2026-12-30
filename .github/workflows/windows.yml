@@ -46,7 +46,7 @@ jobs:
           $p.Kill(); Start-Sleep 2; $left = @(Get-Process 'Cat Cursor' -ErrorAction SilentlyContinue).Count; "copies after it was killed: $left"
           if ($left) { exit 1 }
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.repository == 'brocketdesign/cat-cursor'
         with:
           name: windows
           path: |

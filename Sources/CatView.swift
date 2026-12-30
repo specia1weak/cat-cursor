@@ -9,6 +9,11 @@ private final class FXLayer: CALayer {
 /// Draws one live character. Used by the cursor overlay and by the big preview.
 final class CatView: NSView {
     private let metal = CAMetalLayer(), sticker = CALayer(), stickerShadow = CAShapeLayer(), fx = FXLayer()
+    #if EMU
+    private let surface = EmuRenderer.Surface()
+    private var emu: EmuMotion?
+    private var pair: (lead: CatView, guest: CatView)?
+    #endif
     private var fxShown = false
 
     override init(frame: NSRect) {
@@ -34,12 +39,67 @@ final class CatView: NSView {
         guard bounds.width > 4 else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
         arrange()
+        #if EMU
+        if s.isEmu, a.act == .meow, let line = a.emuVoice, line.paired, s.characterID == line.number {
+            renderPair(a, s, line, bones: bones)
+            return
+        }
+        if let pair {
+            pair.lead.removeFromSuperview(); pair.guest.removeFromSuperview()
+            self.pair = nil
+            fx.isHidden = false
+        }
+        if s.animal == .emu {
+            renderCharacter(a, s, bones: bones)
+            return
+        }
+        emu = nil
+        #endif
         let f = buildRig(a.pose, style: s, heading: a.heading + a.spin, eyes: a.eyes, spinner: a.act == .loading ? frac(a.time * 1.1) : -1, time: a.time, wind: a.wind)
         let pic = s.animal == .picture
         metal.isHidden = pic; sticker.isHidden = !pic; stickerShadow.isHidden = !pic
         if pic { drawSticker(a, s) } else { Renderer.shared.draw(f, in: metal) }
-        let want = Effects.active(a) || (bones && !pic)
-        if want { fx.paint = { Effects.draw($0, a, f, s, bones: bones && !pic) }; fx.setNeedsDisplay(); fx.displayIfNeeded() }
+        effects(a,s,f,bones && !pic)
+    }
+
+    #if EMU
+    private func renderCharacter(_ a: Animator, _ s: Style, bones: Bool) {
+        let renderer = EmuRenderer.shared
+        if emu == nil { emu = EmuMotion() }
+        let frame = emu!.frame(a,renderer.rig(for:s),bones:bones)
+        metal.isHidden = false; sticker.isHidden = true; stickerShadow.isHidden = true
+        renderer.draw(frame,s,surface,in:metal)
+        effects(a,s,frame.anchors,bones)
+    }
+
+    // Two independent depth buffers and poses share the audio clock. Keep the
+    // same baseline as the solo cursor, including at tiny cursor scales.
+    private func renderPair(_ a: Animator, _ style: Style, _ line: VoiceLine, bones: Bool) {
+        if pair == nil {
+            let lead = CatView(frame: bounds), guest = CatView(frame: bounds)
+            addSubview(lead); addSubview(guest)
+            pair = (lead, guest)
+        }
+        guard let pair else { return }
+        metal.isHidden = true; sticker.isHidden = true; stickerShadow.isHidden = true; fx.isHidden = true
+        let p = CGFloat(smooth(min(a.t, line.duration - a.t) / 0.19))
+        let scale = 1 - 0.14 * p
+        let width = bounds.width * scale, height = bounds.height * scale
+        let y = (bounds.height - height) * CGFloat(originU.y) / CGFloat(canvasH)
+        let x = (bounds.width - width) / 2
+        let spacing = bounds.width * 0.195
+        pair.lead.frame = CGRect(x:x-spacing*p, y:y, width:width, height:height)
+        pair.guest.frame = CGRect(x:x+spacing*(1.6-0.6*p), y:y, width:width, height:height)
+        pair.guest.alphaValue = p
+        pair.lead.arrange(); pair.guest.arrange()
+        pair.lead.renderCharacter(a, style, bones:bones)
+        pair.guest.renderCharacter(a, SekaiCharacter.named(line.partner).style, bones:bones)
+    }
+    #endif
+
+    private func effects(_ a: Animator, _ s: Style, _ f: RigFrame, _ bones: Bool) {
+        let want = Effects.active(a) || bones
+        if want { fx.paint = { Effects.draw($0, a, f, s, bones: bones) }; fx.setNeedsDisplay(); fx.displayIfNeeded() }
         else if fxShown { fx.paint = nil; fx.setNeedsDisplay(); fx.displayIfNeeded() }
         fx.zPosition = a.act == .play && sin(a.heading) > 0.1 ? -1 : 1      // a toy on the far side goes behind the cat
         fxShown = want

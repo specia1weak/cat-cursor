@@ -14,7 +14,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.target = self; item.button?.action = #selector(openMenu); item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         model.onToggle = { [weak self] on in on ? self?.overlay.start() : self?.overlay.stop() }
-        model.onStyle = { [weak self] in self?.refreshIcons() }
+        #if EMU
+        var lastCharacter = model.current.characterID
+        #endif
+        model.onStyle = { [weak self] in
+            guard let self else { return }
+            #if EMU
+            let current = self.model.current.characterID
+            if current != lastCharacter { Sounds.shared.cancelVoice() }
+            lastCharacter = current
+            #endif
+            self.refreshIcons()
+        }
         model.onLook = { [weak self] in guard let self else { return }; self.refreshIcons(); self.window?.backgroundColor = NSColor(hex: self.model.look.pageHex); self.overlay.yarn.recolor() }
         model.onLanguage = { [weak self] in self?.buildMainMenu() }
         refreshIcons(); registerHotKey(); buildMainMenu()
@@ -49,7 +60,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let w = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let s = self.model.current
-            if let i = Still.head(s, px: 66) { let g = NSImage(cgImage: i, size: NSSize(width: 22, height: 22)); g.accessibilityDescription = "Cat Cursor"; self.item.button?.image = g }
+            if let i = Still.head(s, px: 66) { let g = NSImage(cgImage: i, size: NSSize(width: 22, height: 22)); g.accessibilityDescription = Model.appName; self.item.button?.image = g }
             if let i = Still.appIcon(s, px: 512) { NSApp.applicationIconImage = NSImage(cgImage: i, size: NSSize(width: 256, height: 256)) }
         }
         iconWork = w; DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: w)
@@ -69,7 +80,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func openStudio() {
         if window == nil {
             let w = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 940, height: 730), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            w.title = "Cat Cursor"; w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden; w.isReleasedWhenClosed = false; w.delegate = self
+            w.title = Model.appName; w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden; w.isReleasedWhenClosed = false; w.delegate = self
             w.backgroundColor = NSColor(hex: model.look.pageHex); w.contentView = NSHostingView(rootView: Studio(model: model)); w.center(); window = w
         }
         NSApp.setActivationPolicy(.regular); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -86,17 +97,59 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func registerHotKey() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, p in Unmanaged<App>.fromOpaque(p!).takeUnretainedValue().toggle(); return noErr }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-        RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x43415443, id: 1), GetApplicationEventTarget(), 0, &hotKey)
+        RegisterEventHotKey(UInt32(Model.shortcut == "E" ? kVK_ANSI_E : kVK_ANSI_C), UInt32(controlKey | optionKey | cmdKey), EventHotKeyID(signature: 0x43415443, id: 1), GetApplicationEventTarget(), 0, &hotKey)
     }
 }
 
 let args = CommandLine.arguments
+// Build a generic app icon without reading a private pack.
+if let i = args.firstIndex(of: "--icon"), args.count > i + 2 { if let g = Still.appIcon(Style.standard[0], px: Int(args[i + 1])!) { Still.png(g, args[i + 2]) }; exit(0) }
+#if EMU
+do {
+    try CharacterPack.load(args)
+    if args.contains("--check-pack") { try CharacterPack.active.checkAudio() }
+    if args.contains("--logictest") || args.contains("--emutest") || args.contains("--casttest") {
+        try EmuTest.requireReferencePack()
+    }
+} catch {
+    let details = (error is DecodingError) ? String(describing: error) : error.localizedDescription
+    FileHandle.standardError.write(Data("Character pack: \(details)\n".utf8))
+    if args.contains("--choose-pack") || args.dropFirst().allSatisfy({ $0.hasPrefix("-psn_") }) {
+        _ = NSApplication.shared
+        let alert = NSAlert()
+        alert.messageText = "Could not open the character pack"
+        alert.informativeText = details
+        alert.runModal()
+    }
+    exit(2)
+}
+if args.contains("--check-pack") {
+    let lines = VoiceBook.lines, pairs = lines.filter(\.paired).count
+    print("Pack OK: characters=\(SekaiCharacter.all.count), solos=\(lines.count - pairs), duets=\(pairs)")
+    exit(0)
+}
+if let i = args.firstIndex(of: "--casttest"), args.count > i + 1 {
+    let ids = args.dropFirst(i+2).map { item -> Int in
+        guard let id = Int(item) else {
+            FileHandle.standardError.write(Data("Invalid character ID: \(item)\n".utf8))
+            exit(2)
+        }
+        return id
+    }
+    try SekaiRenderTest.check(args[i+1], ids: ids)
+    exit(0)
+}
+if let i = args.firstIndex(of: "--emutest"), args.count > i + 1 { try EmuTest.check(args[i + 1]); exit(0) }
+#endif
 if let i = args.firstIndex(of: "--sheet"), args.count > i + 1 { Still.sheet(args[i + 1]); exit(0) }
 if let i = args.firstIndex(of: "--heroes"), args.count > i + 1 { Still.heroes(args[i + 1]); exit(0) }
 if let i = args.firstIndex(of: "--toys"), args.count > i + 1 { Still.toys(args[i + 1]); exit(0) }
-if let i = args.firstIndex(of: "--icon"), args.count > i + 2 { if let g = Still.appIcon(Style.builtins[0], px: Int(args[i + 1])!) { Still.png(g, args[i + 2]) }; exit(0) }
 if let i = args.firstIndex(of: "--badges"), args.count > i + 1 { for s in Style.builtins { if let g = Still.badge(s, px: 144) { Still.png(g, "\(args[i + 1])/badge-\(s.id).png") }; for k in Look.allCases { if let g = Still.appIcon(s, px: 256, look: k) { Still.png(g, "\(args[i + 1])/icon-\(k.rawValue)-\(s.id).png") } }; if let g = Still.image(s, heading: -2.2, scale: 3) { Still.png(g, "\(args[i + 1])/\(s.id).png") } }; exit(0) }
-if args.contains("--logictest") { exit(SelfTest.logic() ? 0 : 1) }
+if args.contains("--logictest") {
+    // The menu test creates an NSStatusItem, which needs an AppKit connection.
+    _ = NSApplication.shared
+    exit(SelfTest.logic() ? 0 : 1)
+}
 let app = NSApplication.shared, delegate = App()
 app.delegate = delegate
 if let i = args.firstIndex(of: "--langsheet"), args.count > i + 1 { SelfTest.langSheet(args[i + 1]); exit(0) }

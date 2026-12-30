@@ -20,9 +20,23 @@ final class Stage: ObservableObject {
     var cue: Act?
     var toys = Plaything.yarn
     static weak var shown: Stage?          // for filming the window
-    init() { Stage.shown = self }
+    init() {
+        #if EMU
+        anim.heading = -1.78
+        #endif
+        Stage.shown = self
+    }
     var gait: Float { act == .run ? 2.7 : 1.5 }
     func play(_ a: Act) { act = a; cue = a; if a == .play { anim.toys = toys };  anim.play(a, restart: true) }
+    func preview(_ a: Act, model: Model) {
+        #if EMU
+        if a != .meow && anim.act == .meow { Sounds.shared.cancelVoice(ownedBy:ObjectIdentifier(anim)) }
+        if a == .meow { anim.emuVoice = model.activeVoice?.pick(for: model.current.characterID) }
+        #endif
+        toys = model.toy
+        play(a)
+        model.sound(a, animator: anim)
+    }
 }
 
 struct StageView: NSViewRepresentable {
@@ -42,7 +56,17 @@ struct StageView: NSViewRepresentable {
         @objc func tick(_ l: CADisplayLink) {
             let dt = last == 0 ? 1 / 60.0 : min(0.05, l.timestamp - last); last = l.timestamp
             stage.anim.gait = stage.gait
-            if stage.anim.finished { stage.anim.play(stage.act, restart: true) }
+            #if EMU
+            if !model.current.isEmu { stage.anim.emuVoice = nil }
+            #endif
+            if stage.anim.finished {
+                #if EMU
+                if stage.act == .meow && model.current.isEmu { stage.play(.idle) }
+                else { stage.anim.play(stage.act, restart: true) }
+                #else
+                stage.anim.play(stage.act, restart: true)
+                #endif
+            }
             stage.anim.step(Float(dt)); cat.render(stage.anim, model.current, bones: stage.bones)
             // The preview runs on the spot, so its trail is carried backwards instead.
             let s = model.current, a = stage.anim, k = bounds.width / CGFloat(canvasW), h = CGFloat(a.heading), v: CGFloat = a.act == .run ? 420 : 0, feet = CGPoint(x: 120 * k, y: 58 * k)
@@ -83,6 +107,19 @@ enum Thumbs {
     }
     private static func draw(_ s: Style, _ side: CGFloat) -> NSImage {
         let crop = s.animal == .picture ? CGRect(x: 52, y: 40, width: 136, height: 136) : CGRect(x: 52, y: 38, width: 142, height: 142)
+        #if EMU
+        if s.animal == .emu {
+            let size = NSSize(width: side, height: side)
+            if let thumbnail = SekaiCharacter.thumbnail(for: s) {
+                // A single character can be shown at several sizes at once.
+                let image = thumbnail.copy() as! NSImage
+                image.size = size
+                return image
+            }
+            let frame = CGRect(x:53,y:46,width:134,height:134)
+            return Still.image(s,heading:-1.75,scale:2*side/frame.width,crop:frame).map { NSImage(cgImage:$0, size:size) } ?? NSImage()
+        }
+        #endif
         return Still.image(s, heading: -2.2, scale: 2 * side / crop.width, crop: crop).map { NSImage(cgImage: $0, size: NSSize(width: side, height: side)) } ?? NSImage()
     }
 }
@@ -93,13 +130,20 @@ struct Studio: View {
     @State var tab = CommandLine.arguments.contains("--cursortab") ? 5 : 0
     @State private var confirmDelete: Style?
     @State private var speaking = false
+    #if EMU
+    @State private var showingRoster = CommandLine.arguments.contains("--show-roster")
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(nsImage: Still.badge(model.current, px: 72, look: model.look).map { NSImage(cgImage: $0, size: NSSize(width: 36, height: 36)) } ?? NSImage()).accessibilityHidden(true)
-                Text("Cat Cursor").font(.system(size: 17, weight: .bold))
+                Text(Model.appName).font(.system(size: 17, weight: .bold))
                 Spacer()
+                #if EMU
+                CharacterPickerButton(model: model, isPresented: $showingRoster)
+                Spacer()
+                #endif
                 looks; languages
                 Toggle(isOn: $model.enabled) { Text(L(model.enabled ? "state.on" : "state.off")).font(.system(size: 13, weight: .semibold)) }.toggleStyle(PlayToggle(look: model.look, style: model.current, plain: true))
                     .accessibilityLabel("Cat cursor")
@@ -109,23 +153,43 @@ struct Studio: View {
                 VStack(spacing: 12) {
                     ZStack(alignment: .bottomTrailing) {
                         ZStack {
-                            Ellipse().fill(Color.black.opacity(0.055)).frame(width: 300, height: 126).offset(y: 74)
-                            StageView(stage: stage, model: model).frame(width: 436, height: 400).offset(y: -20)
-                        }.frame(maxWidth: .infinity).frame(height: 326).clipped()
+                            Ellipse().fill(Color.black.opacity(0.055)).frame(width: 300, height: 126).offset(y: model.current.isEmu ? 100 : 74)
+                            StageView(stage: stage, model: model).frame(width: 436, height: 400).offset(y: model.current.isEmu ? 9 : -20)
+                        }.frame(maxWidth: .infinity).frame(height: model.current.isEmu ? 376 : 326).clipped()
                         HStack(spacing: 6) {
                             Text(L("stage.turn")).font(.system(size: 11)).foregroundStyle(model.look.soft)
                             Button(L("stage.bones")) { stage.bones.toggle() }.buttonStyle(Pill(look: model.look, on: stage.bones)).disabled(model.current.animal == .picture)
                         }
                     }
-                    Flow { ForEach(Act.allCases) { a in Button(a.label) { stage.toys = model.toy; stage.play(a); model.sound(a) }.buttonStyle(Pill(look: model.look, on: stage.act == a)) } }
+                    Flow { ForEach(Act.allCases) { a in Button(model.actionLabel(a)) { stage.preview(a, model: model) }.buttonStyle(Pill(look: model.look, on: stage.act == a)) } }
                 }.frame(maxWidth: .infinity)
 
+                #if EMU
+                if model.current.animal == .emu {
+                    EmuSettings(model:model, tab:$tab) {
+                        stage.preview(.meow, model: model)
+                    }.frame(width:330)
+                } else {
+                    Settings(model: model, tab: $tab).frame(width: 330)
+                }
+                #else
                 Settings(model: model, tab: $tab).frame(width: 330)
+                #endif
             }.padding(.horizontal, 20)
 
             gallery.padding(.top, 12)
         }
         .frame(minWidth: 860, minHeight: 690).background(model.look.page).preferredColorScheme(.light).tint(model.look.accent)
+        #if EMU
+        .disabled(showingRoster).accessibilityHidden(showingRoster)
+        .overlay {
+            if showingRoster { CharacterPicker(model: model, isPresented: $showingRoster) }
+        }
+        .onChange(of: model.current.characterID) { _, _ in
+            stage.anim.emuVoice = nil
+            stage.play(.idle)
+        }
+        #endif
         .onChange(of: model.toy) { _, n in if n != .none { stage.toys = n; stage.play(.play) } }      // show it at once
         .confirmationDialog(L("delete.ask", ["name": confirmDelete?.name ?? ""]), isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button(L("delete.title"), role: .destructive) { if let s = confirmDelete { model.remove(s) }; confirmDelete = nil }
@@ -136,9 +200,19 @@ struct Studio: View {
     private var looks: some View {
         HStack(spacing: 2) {
             ForEach(Look.allCases) { k in
+                let selected = model.look == k
+                let label = L("look.title") + " · " + L("look.\(k.rawValue)")
                 Button { withAnimation(.easeOut(duration: 0.15)) { model.look = k } } label: {
-                    Group { if k == .yarn { Ball(side: 22) } else { BitView(part: .ears, f: 0.8, style: model.current, side: 24) } }.frame(width: 36, height: 28).background(Capsule().fill(model.look == k ? .white : .clear).shadow(color: .black.opacity(model.look == k ? 0.2 : 0), radius: 1.5, y: 0.5)).contentShape(Capsule())
-                }.buttonStyle(.plain).help(L("look.title") + ": " + L("look.\(k.rawValue)")).accessibilityLabel(L("look.title") + ": " + L("look.\(k.rawValue)")).accessibilityAddTraits(model.look == k ? .isSelected : [])
+                    Group {
+                        if k == .yarn { Ball(side: 22) }
+                        else { BitView(part: .ears, f: 0.8, style: model.current, side: 24) }
+                    }
+                    .frame(width:36, height:28)
+                    .background(Capsule().fill(selected ? Color.white : Color.clear)
+                        .shadow(color: Color.black.opacity(selected ? 0.2 : 0), radius:1.5, y:0.5))
+                    .contentShape(Capsule())
+                }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }.padding(2).background(Capsule().fill(.black.opacity(0.08)))
     }
@@ -147,7 +221,7 @@ struct Studio: View {
     private var languages: some View {
         Button { speaking.toggle() } label: {
             HStack(spacing: 6) {
-                Text(L("word.meow")).font(.system(size: 11.5, weight: .black, design: .rounded)).lineLimit(1).padding(.horizontal, 9).padding(.bottom, 6).frame(height: 28).background(Bubble().fill(.white)).background(Bubble().stroke(.black.opacity(0.14), lineWidth: 1)).offset(y: 2)
+                Text(model.current.isEmu ? "♪" : L("word.meow")).font(.system(size: 11.5, weight: .black, design: .rounded)).lineLimit(1).padding(.horizontal, 9).padding(.bottom, 6).frame(height: 28).background(Bubble().fill(.white)).background(Bubble().stroke(.black.opacity(0.14), lineWidth: 1)).offset(y: 2)
                 Text(Lang.now?.name ?? "English").font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }.fixedSize().contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(.black).padding(.horizontal, 6).accessibilityLabel(L("language.title") + ": " + (Lang.now?.name ?? "English"))
@@ -160,17 +234,24 @@ struct Studio: View {
                 Text(L("gallery.title")).font(.system(size: 13, weight: .bold))
                 Spacer()
                 Button(L("gallery.surprise")) { model.add(.random()) }.buttonStyle(Pill(look: model.look))
+                #if EMU
+                if model.current.isEmu {
+                    let unchanged = model.current == model.emuDefaults
+                    Button(L("emu.reset")) { model.resetEmuStyle() }
+                        .buttonStyle(Pill(look: model.look)).disabled(unchanged).opacity(unchanged ? 0.5 : 1)
+                }
+                #endif
                 Button(L("gallery.copy")) { model.duplicate() }.buttonStyle(Pill(look: model.look))
                 if !model.current.isBuiltin { Button(L("gallery.delete")) { confirmDelete = model.current }.buttonStyle(Pill(look: model.look)) }
             }.padding(.horizontal, 20)
             ScrollViewReader { sc in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(model.custom.reversed() + Style.builtins) { s in
+                        ForEach(model.gallery) { s in
                             Button { model.selected = s.id } label: {
                                 VStack(spacing: 2) {
                                     Image(nsImage: Thumbs.image(s)).frame(width: 78, height: 72)
-                                    Text(s.title).font(.system(size: 11, weight: s.id == model.selected ? .bold : .regular)).lineLimit(1).frame(width: 78).foregroundStyle(s.id == model.selected ? model.look.ink : .black)
+                                    Text(s.title).font(.system(size: 11, weight: s.id == model.selected ? .bold : .regular)).lineLimit(1).minimumScaleFactor(s.isEmu ? 0.75 : 1).frame(width: 78).foregroundStyle(s.id == model.selected ? model.look.ink : .black)
                                 }.padding(.vertical, 6).padding(.horizontal, 4)
                                 .background(RoundedRectangle(cornerRadius: 12).fill(s.id == model.selected ? model.look.accent : model.look.card)).contentShape(Rectangle())
                             }.buttonStyle(.plain).id(s.id).accessibilityLabel(s.title).accessibilityAddTraits(s.id == model.selected ? .isSelected : [])
@@ -233,7 +314,7 @@ struct StyleEditor: View {
                     field(L("edit.name"), Binding(get: { model.current.title }, set: { v in if v != model.current.title { model.edit { $0.name = v } } }), L("edit.name"))
                     if s.isBuiltin { Text(L("edit.copyNote")).font(.system(size: 11)).foregroundStyle(.black.opacity(0.6)) }
                 }
-                tiles(L("edit.character"), Animal.allCases, s.animal, \.label, { $0.animal = $1; if $1 == .picture, $0.imageFile == nil, $0.emoji.isEmpty { $0.emoji = "🐸" } }) { let old = $0.animal; if $0.word == old.word { $0.word = $1.word }; $0.animal = $1; if $1 == .fox { $0.fluff = 2.4 } else if old == .fox { $0.fluff = 1 } }
+                tiles(L("edit.character"), Animal.editable, s.animal, \.label, { $0.animal = $1; if $1 == .picture, $0.imageFile == nil, $0.emoji.isEmpty { $0.emoji = "🐸" } }) { let old = $0.animal; if $0.word == old.word { $0.word = $1.word }; $0.animal = $1; if $1 == .fox { $0.fluff = 2.4 } else if old == .fox { $0.fluff = 1 } }
                 if pic {
                     HStack(alignment: .bottom) { field(L("edit.emoji"), Binding(get: { s.emoji }, set: { v in model.edit { $0.emoji = v.last.map(String.init) ?? ""; $0.imageFile = nil } }), "🐸").frame(width: 90); Button(L("edit.emojiList")) { NSApp.orderFrontCharacterPalette(nil) }.buttonStyle(Pill(look: model.look)) }
                     Button(L("edit.ownPicture")) { model.choosePicture() }.buttonStyle(Pill(look: model.look, fill: .black.opacity(0.08)))
@@ -257,7 +338,13 @@ struct StyleEditor: View {
                 if s.power != .none { color(L("edit.powerColour"), \.accent) }
             default:
                 slider(L("edit.edgeWidth"), .edge, \.outlineWidth, 0...2); color(L("edit.edgeColour"), \.outline)
-                field(L("edit.says"), Binding(get: { model.current.says }, set: { v in if v != model.current.says { model.edit { $0.word = String(v.prefix(10)) } } }), L("word.meow"))
+                if s.isEmu && !s.isFeatured {
+                    field(L("edit.says"), Binding(get: { model.current.word == "Yay!" ? "" : model.current.word }, set: { v in
+                        model.edit { $0.word = v.isEmpty ? "Yay!" : String(v.prefix(10)) }
+                    }), L("sekai.autoCaption"))
+                } else {
+                    field(L("edit.says"), Binding(get: { model.current.says }, set: { v in if v != model.current.says { model.edit { $0.word = String(v.prefix(10)) } } }), L("word.meow"))
+                }
                 if s.power == .none { color(L("edit.hearts"), \.accent) }
             }
         }.font(.system(size: 12.5)).foregroundStyle(.black).frame(maxWidth: .infinity, alignment: .leading)
@@ -283,15 +370,24 @@ struct CursorSettings: View {
             toggle("cursor.dot", $model.showDot).disabled(!model.hidePointer)
             toggle("cursor.typing", $model.hideTyping); toggle("cursor.naps", $model.naps)
             Divider()
-            toggle("cursor.sounds", Binding(get: { model.sounds }, set: { model.sounds = $0; model.sound(.meow) }))
-            slider("cursor.volume", .volume, $model.soundVolume, 0.05...1) { model.sound(.meow) }.disabled(!model.sounds).opacity(model.sounds ? 1 : 0.45)
+            if model.current.isEmu {
+                toggle("emu.voice", Binding(get: { model.voiceEnabled }, set: { model.voiceEnabled = $0; model.sound(.meow) }))
+            }
+            toggle("cursor.sounds", Binding(get: { model.sounds }, set: { model.sounds = $0; model.sound(model.current.isEmu ? .leftPaw : .meow) }))
+            let audible = model.sounds || model.voiceEnabled
+            slider("cursor.volume", .volume, $model.soundVolume, 0.05...1) { model.sound(model.voiceEnabled ? .meow : .leftPaw) }.disabled(!audible).opacity(audible ? 1 : 0.45)
             Divider()
             toggle("cursor.login", Binding(get: { model.atLogin }, set: { model.atLogin = $0 }))
             if let e = model.loginError { Text(e).font(.system(size: 11)).foregroundStyle(.red) }
             Divider()
             Text(L("cursor.reactsTitle")).font(.system(size: 12.5, weight: .bold))
-            Text(["click", "drag", "scroll", "volume", "gentle", "hard", "opening", "alone"].map { L("reacts.\($0)") }.joined(separator: "\n")).font(.system(size: 12)).lineSpacing(4).foregroundStyle(.black.opacity(0.65))
-            Text(L("cursor.shortcut", ["keys": "Control-Option-Command-C"])).font(.system(size: 12)).foregroundStyle(.black.opacity(0.65))
+            if model.current.isEmu {
+                Text(L(model.current.isFeatured ? "emu.reactions" : "sekai.reactions")).font(.system(size:12)).lineSpacing(4).foregroundStyle(.black.opacity(0.65))
+            } else {
+                Text(["click", "drag", "scroll", "volume", "gentle", "hard", "opening", "alone"].map { L("reacts.\($0)") }.joined(separator: "\n")).font(.system(size: 12)).lineSpacing(4).foregroundStyle(.black.opacity(0.65))
+            }
+            let shortcut = model.current.isFeatured ? "emu.shortcut" : (model.current.isEmu ? "sekai.shortcut" : "cursor.shortcut")
+            Text(L(shortcut, ["keys": "Control-Option-Command-" + Model.shortcut])).font(.system(size: 12)).foregroundStyle(.black.opacity(0.65))
         }.font(.system(size: 12.5, weight: .medium)).foregroundStyle(.black).frame(maxWidth: .infinity, alignment: .leading)
     }
 }

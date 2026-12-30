@@ -153,9 +153,19 @@ final class Overlay: NSObject {
         if model.hidePointer, script == nil { if tick % 6 == 0 { SystemPointer.hide() } } else { SystemPointer.show() }
         let k = CGFloat(model.size) / 100
         follower.size = k; follower.allowSleep = model.naps; follower.toy = model.toy
+        #if EMU
+        let speaking = follower.anim.act == .meow && !follower.anim.finished && follower.anim.emuVoice != nil
+        follower.characterID = model.current.characterID
+        follower.emuVoice = model.activeVoice
+        #endif
         let wasP = follower.pos
         follower.step(dt, m)
-        if script == nil, let c = follower.cue { model.sound(c) }
+        #if EMU
+        if speaking && follower.anim.act != .meow {
+            Sounds.shared.cancelVoice(ownedBy:ObjectIdentifier(follower.anim))
+        }
+        #endif
+        if script == nil, let c = follower.cue { model.sound(c, animator: follower.anim) }
 
         // Step aside while typing, like the normal pointer does.
         let kc = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)

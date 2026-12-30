@@ -68,6 +68,18 @@ enum Lang {
 /// The text for a key in the chosen language, or in English. "key.mac" wins over "key", for words that differ between Mac and Windows.
 func L(_ key: String, _ fill: [String: String] = [:]) -> String {
     let n = Lang.now?.texts ?? [:], e = Lang.english?.texts ?? [:]
-    let s = n[key + ".mac"] ?? n[key] ?? e[key + ".mac"] ?? e[key] ?? key
+    var raw = n[key + ".mac"] ?? n[key] ?? e[key + ".mac"] ?? e[key] ?? key
+    #if EMU
+    if let pack = CharacterPack.active?.manifest {
+        switch key {
+        case "animal.emu", "style.emu": raw = SekaiCharacter.named(pack.featured).name
+        case "emu.meow": raw = CharacterPack.localized(pack.cheer)!
+        case "emu.reactions": raw = pack.reactions.flatMap(CharacterPack.localized) ?? raw
+        case "emu.shortcut": raw = pack.shortcut.flatMap(CharacterPack.localized) ?? raw
+        default: break
+        }
+    }
+    #endif
+    let s = key.hasPrefix("menu.") ? raw.replacingOccurrences(of: "Cat Cursor", with: Model.appName) : raw
     return fill.isEmpty ? s : s.replacing(#/\{([a-z]+)\}/#) { m in fill[String(m.output.1)] ?? String(m.output.0) }
 }

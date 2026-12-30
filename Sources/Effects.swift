@@ -33,12 +33,39 @@ enum Effects {
                 text(c, "Z", at: CGPoint(x: head.x + 12 + 17 * k + sin(k * 7) * 2, y: top + 2 + 36 * k), size: 9 + 9 * k, color: NSColor(white: 0.15, alpha: min(1, k * 6) * (1 - k)), halo: white, tilt: 0.15)
             }
         case .meow:
-            let pop = min(1, t / 0.13), out = max(0, (t - 0.88) / 0.22), k = (pop < 1 ? pop * 1.12 : 1) * (1 - out * 0.35)
-            let size = (0.62 + 0.5 * CGFloat(a.loudness)) * k, alpha = 1 - out
+            var phrase = s.says
+            #if EMU
+            if let line = a.emuVoice {
+                if line.paired {
+                    guard line.speaking(s.characterID, at:a.t) else { break }
+                    // A small animated level indicator identifies the speaker
+                    // without replacing the Japanese dialogue with generic text.
+                    let y = min(top + 21, CGFloat(canvasH) - 16)
+                    let tint = NSColor(hex: SekaiCharacter.named(s.characterID).color)
+                    let rect = CGRect(x: head.x - 22, y: y - 12, width: 44, height: 24)
+                    c.addPath(CGPath(roundedRect:rect,cornerWidth:12,cornerHeight:12,transform:nil))
+                    c.setFillColor(white.cgColor); c.setStrokeColor(tint.cgColor); c.setLineWidth(2); c.drawPath(using:.fillStroke)
+                    c.setStrokeColor(tint.blended(withFraction:0.27, of:.black)!.cgColor)
+                    c.setLineWidth(3)
+                    for i in -2...2 {
+                        let level: CGFloat = line.tile(a.t) == 5 ? 0.5 : 1
+                        let h = 1 + level * (3 - CGFloat(abs(i))) * (1.4 + 0.8 * sin(t * 26 + CGFloat(i)))
+                        let x = head.x + CGFloat(i) * 6
+                        c.move(to: CGPoint(x:x,y:y-h)); c.addLine(to:CGPoint(x:x,y:y+h)); c.strokePath()
+                    }
+                    break
+                }
+                if s.word == "Yay!", let cue = line.caption { phrase = cue }
+            }
+            #endif
+            let end = CGFloat(a.duration!)
+            let pop = min(1, t / 0.13), out = min(1, max(0, (t - end + 0.22) / 0.22)), k = (pop < 1 ? pop * 1.12 : 1) * (1 - out * 0.35)
+            let desired = (0.62 + 0.5 * CGFloat(a.loudness)) * k, alpha = 1 - out
+            let font = bubbleFont(23, phrase), w = max(60, (phrase as NSString).size(withAttributes: [.font: font]).width + 28)
+            let size = min(desired, (CGFloat(canvasW) - 14) / w)
             guard size > 0.05 else { break }
             c.saveGState(); c.setAlpha(alpha)
             let left: CGFloat = cos(CGFloat(a.heading)) > 0.2 ? 1 : -1
-            let font = bubbleFont(23, s.says), w = max(60, (s.says as NSString).size(withAttributes: [.font: font]).width + 28)
             let half = w / 2 * size
             let cx = min(max(head.x + left * 26, half + 4), CGFloat(canvasW) - half - 4), cy = min(top + 24, CGFloat(canvasH) - 21)
             c.translateBy(x: cx, y: cy); c.scaleBy(x: size, y: size)
@@ -46,7 +73,7 @@ enum Effects {
             let wob = sin(t * 18) * 0.02
             c.rotate(by: wob + 0.02)
             oval(c, CGRect(x: -w / 2, y: -17, width: w, height: 34), 3)
-            text(c, s.says, at: .zero, size: 23, color: NSColor(white: 0.04, alpha: 1), halo: nil, tilt: 0.03)
+            text(c, phrase, at: .zero, size: 23, color: NSColor(white: 0.04, alpha: 1), halo: nil, tilt: 0.03)
             c.restoreGState()
         case .purr:
             for i in 0..<4 {

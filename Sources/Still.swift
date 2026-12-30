@@ -6,6 +6,9 @@ enum Still {
         let w = Int(crop.width * scale), h = Int(crop.height * scale)
         guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let a = Animator(); a.heading = heading
+        #if EMU
+        if s.isEmu && act == .meow { a.emuVoice = VoiceBook.solos(s.characterID)[0] }
+        #endif
         if act == .walk { a.gait = 1.6 } else if act == .run { a.gait = 2.6 }
         a.play(act); a.seek(t)
         c.scaleBy(x: scale, y: scale); c.translateBy(x: -crop.minX, y: -crop.minY)
@@ -14,6 +17,15 @@ enum Still {
             c.draw(g, in: CGRect(x: 120 - 60, y: 46, width: 120, height: 120))
             return c.makeImage()
         }
+        #if EMU
+        if s.animal == .emu {
+            let renderer = EmuRenderer.shared
+            let frame = EmuMotion().frame(a, renderer.rig(for:s), bones: bones)
+            c.draw(renderer.image(frame,s,crop:crop,scale:scale,shadow:shadow), in:crop)
+            Effects.draw(c,a,frame.anchors,s,bones:bones)
+            return c.makeImage()
+        }
+        #endif
         var p = a.pose; tweak?(&p)
         let f = buildRig(p, style: s, heading: heading + a.spin, eyes: a.eyes, spinner: act == .loading ? frac(t) : -1, time: t, shadow: shadow, wind: a.wind)
         if let g = Renderer.shared.image(f, crop: crop, scale: scale) { c.draw(g, in: crop) }
@@ -23,16 +35,38 @@ enum Still {
 
     /// Just the head, for icons.
     static func head(_ s: Style, px: CGFloat) -> CGImage? {
+        #if EMU
+        if s.animal == .emu {
+            let rect = portraitRect(s)
+            return image(s, heading:-1.57, scale:px/rect.width, crop:rect, shadow:0)
+        }
+        #endif
         if s.animal == .picture { return Sticker.image(s) }
         let tall: CGFloat = s.animal == .bunny ? 106 : 78, side = tall
         return image(s, act: .sit, heading: -1.75, scale: px / side, crop: CGRect(x: 120 - side / 2, y: 58 + 34, width: side, height: side), shadow: 0) { $0.headPitch = 0.3; $0.headRoll = 0.1; $0.eyeOpen = 1; $0.earBack = 0 }
     }
+
+    #if EMU
+    // The head pivot is shared, but hair, ears and hats extend above it.
+    // Keep eyes at a similar height while leaving clearance for the silhouette.
+    private static func portraitRect(_ s: Style) -> CGRect {
+        let character = SekaiCharacter.named(s.characterID)
+        let side = character.portraitSide ?? 72, top = character.portraitTop ?? 168
+        return CGRect(x: 120 - side/2, y: top - side, width: side, height: side)
+    }
+    #endif
 
     /// The head in a round badge. Its middle is the picture's middle, so text beside it lines up.
     static func badge(_ s: Style, px: Int, look: Look = .now) -> CGImage? {
         guard let c = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let r = CGRect(x: 0, y: 0, width: px, height: px); c.interpolationQuality = .high
         c.addEllipse(in: r); c.clip(); c.setFillColor(NSColor(hex: look.badge).cgColor); c.fill(r)
+        #if EMU
+        if s.animal == .emu {
+            if let i = head(s,px:CGFloat(px)) { c.draw(i, in:r) }
+            return c.makeImage()
+        }
+        #endif
         if s.animal == .picture { if let i = Sticker.image(s) { c.draw(i, in: r.insetBy(dx: r.width * 0.12, dy: r.width * 0.12)) } }
         else {
             let side: CGFloat = s.animal == .bunny ? 124 : 96, y: CGFloat = s.animal == .bunny ? 78 : 74
@@ -49,6 +83,13 @@ enum Still {
         c.addPath(path); c.clip()
         let g = CGGradient(colorsSpace: nil, colors: [NSColor(hex: look.icon.0).cgColor, NSColor(hex: look.icon.1).cgColor] as CFArray, locations: nil)!
         c.drawLinearGradient(g, start: CGPoint(x: 0, y: 924), end: CGPoint(x: 0, y: 100), options: [])
+        #if EMU
+        if s.animal == .emu {
+            let crop = portraitRect(s).insetBy(dx:-4, dy:-4)
+            if let i = image(s, heading:-1.73, scale:824*S/crop.width, crop:crop, shadow:0) { c.draw(i,in:r) }
+            return c.makeImage()
+        }
+        #endif
         if s.animal == .picture { if let i = Sticker.image(s) { c.draw(i, in: r.insetBy(dx: 110, dy: 110)) } }
         else {
             let side: CGFloat = s.animal == .bunny ? 132 : 95
@@ -147,7 +188,7 @@ enum Sticker {
 enum Store {
     static let folder: URL = {
         if let t = ProcessInfo.processInfo.environment["CATCURSOR_DIR"] { return URL(fileURLWithPath: t) }   // tests
-        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Cat Cursor")
+        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(Model.appName)
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); return u
     }()
 }
